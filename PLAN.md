@@ -361,7 +361,10 @@ IP 哈希规则也已经固化：
 
 投稿接口：
 
-- `POST /api/public/submissions`：写入 `submissions.json`
+- `POST /api/public/submissions`：写入 `submissions`（同时生成高熵 `editToken`，仅将 `SHA-256` 哈希存入 `edit_token_hash`，通过 Resend 发送附带专属修改链接的投稿回执邮件，并在响应中返回 `editToken`、`editUrl` 与 `receiptNotification`）
+- `GET /api/public/submissions/<submission_id>`：凭 `X-Submission-Edit-Token` 请求头读取待审核投稿（审核完成后返回 `404`）
+- `PUT /api/public/submissions/<submission_id>`：凭 `X-Submission-Edit-Token` 自助修改待审核投稿；不允许修改 `feedbackEmail`，保留 `review_count` 不归零，更换 pending 封面时清理旧图并记录 `submission_updated` 历史
+- `DELETE /api/public/submissions/<submission_id>`：凭 `X-Submission-Edit-Token` 撤回待审核投稿，清理 pending 封面并记录 `submission_withdrawn` 历史
 - `POST /api/public/covers`：写入 `covers/pending/`
 - `POST /api/public/subscriptions`：将邮箱规范化后写入 D1 订阅表；重复邮箱返回 `alreadySubscribed: true`
 - `DELETE /api/public/subscriptions`：按规范化邮箱取消订阅，重复取消保持幂等
@@ -407,7 +410,7 @@ IP 哈希规则也已经固化：
 
 历史记录当前覆盖：
 
-- 投稿新建、投稿编辑、通过、投稿驳回
+- 投稿新建、投稿编辑、投稿撤回、通过、投稿驳回
 - 资源新建、资源编辑、资源驳回、资源删除、批量导入
 - 后台历史页可按类型筛选，默认展示全部记录
 

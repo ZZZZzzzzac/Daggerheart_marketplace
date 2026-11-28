@@ -23,11 +23,13 @@ const ALLOWED_IMAGE_EXTENSIONS = new Set([".png", ".jpg", ".jpeg", ".webp", ".gi
 const MAX_UPLOAD_BYTES = 8 * 1024 * 1024;
 const RESEND_EMAIL_ENDPOINT = "https://api.resend.com/emails";
 const DEFAULT_RESEND_FROM = "宏伟宝库 <review@mail.dhvault.top>";
+const SUBMISSION_EDIT_TOKEN_HEADER = "x-submission-edit-token";
 
 class ValidationError extends Error {
-  constructor(message) {
+  constructor(message, status = 400) {
     super(message);
     this.name = "ValidationError";
+    this.status = status;
   }
 }
 
@@ -37,7 +39,7 @@ export default {
       return await handleRequest(request, env, ctx);
     } catch (error) {
       if (error instanceof ValidationError) {
-        return json({ error: error.message }, 400);
+        return json({ error: error.message }, error.status || 400);
       }
       console.error(error);
       return json({ error: "internal server error" }, 500);
@@ -125,8 +127,35 @@ async function handleApi(request, env, ctx, path) {
 
   if (method === "POST" && path === "/api/public/submissions") {
     const payload = await readJson(request);
-    const submission = await createSubmission(env, payload);
-    return json({ submission }, 201);
+    const result = await createSubmission(env, payload, { request });
+    return json({
+      submission: publicSubmissionPayload(result.submission),
+      editToken: result.editToken,
+      editUrl: result.editUrl,
+      receiptNotification: result.receiptNotification,
+    }, 201);
+  }
+  const publicSubmissionMatch = path.match(/^\/api\/public\/submissions\/([^/]+)$/);
+  if (publicSubmissionMatch) {
+    const submissionId = decodeURIComponent(publicSubmissionMatch[1]);
+    if (method === "GET") {
+      const token = readSubmissionEditToken(request);
+      const submission = await loadSubmissionForAuthorEdit(env, submissionId, token);
+      return json({ submission: publicSubmissionPayload(submission) });
+    }
+    if (method === "PUT") {
+      const payload = await readJson(request);
+      const token = readSubmissionEditToken(request, payload);
+      const submission = await updateSubmissionByAuthor(env, submissionId, token, payload);
+      return json({ submission: publicSubmissionPayload(submission) });
+    }
+    if (method === "DELETE") {
+      const payload = await readJson(request, true);
+      const token = readSubmissionEditToken(request, payload);
+      const result = await withdrawSubmissionByAuthor(env, submissionId, token);
+      return json(result);
+    }
+    return json({ error: "method not allowed" }, 405, { allow: "GET, PUT, DELETE" });
   }
   if (method === "POST" && path === "/api/public/subscriptions") {
     const subscription = await createNotificationSubscription(env, await readJson(request));
@@ -671,15 +700,157 @@ function countTags(entries, fieldName) {
     .map(([tag, count]) => ({ tag, count }));
 }
 
-async function createSubmission(env, payload) {
+async function createSubmission(env, payload, options = {}) {
   const existingIds = await getIds(env, "submissions");
   const submission = normalizeSubmission(payload, { existingIds });
-  await insertSubmission(env, submission);
+  const editToken = generateSubmissionEditToken();
+  const editTokenHash = await hashSubmissionEditToken(editToken);
+  const editUrl = buildSubmissionEditUrl(options.request, submission.id, editToken);
+  await insertSubmission(env, submission, editTokenHash);
+  const receiptNotification = await sendSubmissionReceiptNotice(env, submission, editUrl, options.fetchImpl);
   await insertHistoryRecord(
     env,
-    await buildHistoryRecord(env, { source: submission, action: "submission_created" })
+    await buildHistoryRecord(env, {
+      source: submission,
+      action: "submission_created",
+      notification: receiptNotification,
+    })
+  );
+  return { submission, editToken, editUrl, receiptNotification };
+}
+
+function generateSubmissionEditToken() {
+  const bytes = new Uint8Array(32);
+  crypto.getRandomValues(bytes);
+  return base64UrlEncode(bytes);
+}
+
+async function hashSubmissionEditToken(token) {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(String(token || "")));
+  return Array.from(new Uint8Array(digest))
+    .map((byte) => byte.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+function readSubmissionEditToken(request, payload = null) {
+  const headerToken = normalizeOptionalText(request && request.headers && request.headers.get(SUBMISSION_EDIT_TOKEN_HEADER));
+  if (headerToken) return headerToken;
+  return normalizeOptionalText(payload && payload.editToken);
+}
+
+function buildSubmissionEditUrl(request, submissionId, editToken) {
+  const origin = request && request.url ? new URL(request.url).origin : "https://dhvault.top";
+  return `${origin}/?editSubmission=${encodeURIComponent(submissionId)}#token=${encodeURIComponent(editToken)}`;
+}
+
+function publicSubmissionPayload(submission) {
+  return {
+    id: submission.id,
+    title: submission.title,
+    author: submission.author,
+    contentTags: submission.contentTags,
+    flavorTags: submission.flavorTags,
+    summary: submission.summary,
+    coverPath: submission.coverPath,
+    targetUrl: submission.targetUrl,
+    feedbackEmail: submission.feedbackEmail,
+    createdAt: submission.createdAt,
+    updatedAt: submission.updatedAt,
+  };
+}
+
+async function verifySubmissionEditAccess(env, submissionId, token) {
+  const row = await env.DB.prepare(
+    `SELECT id, title, author, content_tags, flavor_tags, recommend_value,
+            summary, cover_path, target_url, feedback_email, review_count,
+            edit_token_hash, created_at, updated_at
+       FROM submissions WHERE id = ?`
+  ).bind(submissionId).first();
+  if (!row) {
+    throw new ValidationError("submission not found", 404);
+  }
+  const storedHash = normalizeOptionalText(row.edit_token_hash);
+  const suppliedToken = normalizeOptionalText(token);
+  if (!storedHash || !suppliedToken) {
+    throw new ValidationError("invalid submission edit token", 403);
+  }
+  const suppliedHash = await hashSubmissionEditToken(suppliedToken);
+  if (!(await timingSafeEqual(suppliedHash, storedHash))) {
+    throw new ValidationError("invalid submission edit token", 403);
+  }
+  return rowToSubmission(row);
+}
+
+async function loadSubmissionForAuthorEdit(env, submissionId, token) {
+  return verifySubmissionEditAccess(env, submissionId, token);
+}
+
+async function updateSubmissionByAuthor(env, submissionId, token, payload) {
+  const current = await verifySubmissionEditAccess(env, submissionId, token);
+  if (payload && Object.prototype.hasOwnProperty.call(payload, "feedbackEmail")) {
+    const requestedEmail = normalizeOptionalText(payload.feedbackEmail);
+    if (requestedEmail && requestedEmail.toLowerCase() !== current.feedbackEmail.toLowerCase()) {
+      throw new ValidationError("feedbackEmail cannot be changed", 400);
+    }
+  }
+  const existingIds = await getIds(env, "submissions", submissionId);
+  const submission = normalizeSubmission(
+    { ...payload, feedbackEmail: current.feedbackEmail },
+    { existingIds, currentSubmission: current }
+  );
+  await env.DB.prepare(
+    `UPDATE submissions
+        SET title = ?, author = ?, content_tags = ?, flavor_tags = ?,
+            summary = ?, cover_path = ?, target_url = ?, updated_at = ?
+      WHERE id = ?`
+  ).bind(
+    submission.title,
+    submission.author,
+    JSON.stringify(submission.contentTags),
+    JSON.stringify(submission.flavorTags),
+    submission.summary,
+    submission.coverPath,
+    submission.targetUrl,
+    submission.updatedAt,
+    submission.id
+  ).run();
+  if (current.coverPath && current.coverPath !== submission.coverPath) {
+    try {
+      await deleteCoverObject(env, current.coverPath, "pending");
+    } catch (error) {
+      console.error("failed to delete replaced pending cover", error);
+    }
+  }
+  await insertHistoryRecord(
+    env,
+    await buildHistoryRecord(env, {
+      source: submission,
+      action: "submission_updated",
+      reviewNote: "作者自助修改",
+    })
   );
   return submission;
+}
+
+async function withdrawSubmissionByAuthor(env, submissionId, token) {
+  const current = await verifySubmissionEditAccess(env, submissionId, token);
+  if (current.coverPath) {
+    try {
+      await deleteCoverObject(env, current.coverPath, "pending");
+    } catch (error) {
+      console.error("failed to delete withdrawn pending cover", error);
+    }
+  }
+  const review = await buildHistoryRecord(env, {
+    source: current,
+    action: "submission_withdrawn",
+    reviewNote: "作者自助撤回",
+  });
+  await env.DB.batch([
+    env.DB.prepare("DELETE FROM submissions WHERE id = ?").bind(submissionId),
+    reviewInsertStatement(env, review),
+  ]);
+  return { withdrawnId: submissionId };
 }
 
 async function updateSubmission(env, submissionId, payload) {
@@ -731,12 +902,12 @@ async function unmarkSubmissionReviewed(env, submissionId) {
   return loadSubmission(env, submissionId);
 }
 
-async function insertSubmission(env, submission) {
+async function insertSubmission(env, submission, editTokenHash = "") {
   await env.DB.prepare(
     `INSERT INTO submissions
       (id, title, author, content_tags, flavor_tags, recommend_value, summary,
-       cover_path, target_url, feedback_email, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+       cover_path, target_url, feedback_email, edit_token_hash, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   ).bind(
     submission.id,
     submission.title,
@@ -748,6 +919,7 @@ async function insertSubmission(env, submission) {
     submission.coverPath,
     submission.targetUrl,
     submission.feedbackEmail,
+    editTokenHash,
     submission.createdAt,
     submission.updatedAt
   ).run();
@@ -863,6 +1035,15 @@ async function rejectSubmission(env, submissionId, reviewNote) {
     reviewInsertStatement(env, review),
   ]);
   return json({ rejectedId: submissionId, notification });
+}
+
+async function sendSubmissionReceiptNotice(env, submission, editUrl, fetchImpl = fetch) {
+  return sendNotice(env, submission, {
+    noticeType: "submission_created",
+    editUrl,
+    reviewNote: "",
+    fetchImpl,
+  });
 }
 
 async function sendRejectionNotice(env, submission, reviewNote, fetchImpl = fetch) {
@@ -986,6 +1167,7 @@ async function sendNotice(env, resource, options) {
       body: JSON.stringify(buildNoticeEmailPayload(env, resource, {
         noticeType: options.noticeType,
         reviewNote: options.reviewNote,
+        editUrl: options.editUrl,
         recipient,
       })),
     });
@@ -1022,7 +1204,7 @@ function buildRejectionEmailPayload(env, submission, reviewNote, recipient) {
 
 function buildNoticeEmailPayload(env, resource, options) {
   const replyTo = normalizeOptionalText(env.RESEND_REPLY_TO);
-  const content = buildNoticeContent(resource, options.reviewNote, options.noticeType);
+  const content = buildNoticeContent(resource, options.reviewNote, options.noticeType, options);
   const payload = {
     from: normalizeOptionalText(env.RESEND_FROM) || DEFAULT_RESEND_FROM,
     to: options.recipient,
@@ -1042,9 +1224,41 @@ function buildRejectionHtml(submission, reviewNote) {
   return buildNoticeContent(submission, reviewNote, "submission_rejected").html;
 }
 
-function buildNoticeContent(resource, reviewNote, noticeType) {
+function buildNoticeContent(resource, reviewNote, noticeType, options = {}) {
   const note = normalizeOptionalText(reviewNote) || "未填写具体审阅意见。";
   const title = resource.title || "未命名资源";
+  if (noticeType === "submission_created") {
+    const editUrl = normalizeOptionalText(options.editUrl);
+    const lines = [
+      `你好，我们已收到你向匕首之心-宏伟宝库提交的「${title}」，目前正在等待审核。`,
+      "",
+    ];
+    if (editUrl) {
+      lines.push("在审核完成前，你可以通过以下专属链接随时修改投稿内容或撤回投稿：");
+      lines.push(editUrl);
+      lines.push("");
+      lines.push("请妥善保管此链接，不要转发给他人；一旦投稿审核通过或被驳回，该链接会自动失效。");
+    } else {
+      lines.push("感谢你的分享，审核完成后我们会通过本邮箱通知你。");
+    }
+    const text = lines.join("\n");
+    const htmlParts = [
+      `<p>${escapeHtml(`你好，我们已收到你向匕首之心-宏伟宝库提交的「${title}」，目前正在等待审核。`)}</p>`,
+    ];
+    if (editUrl) {
+      const safeUrl = escapeHtml(editUrl);
+      htmlParts.push("<p>在审核完成前，你可以通过以下专属链接随时修改投稿内容或撤回投稿：</p>");
+      htmlParts.push(`<p><a href="${safeUrl}">${safeUrl}</a></p>`);
+      htmlParts.push("<p>请妥善保管此链接，不要转发给他人；一旦投稿审核通过或被驳回，该链接会自动失效。</p>");
+    } else {
+      htmlParts.push("<p>感谢你的分享，审核完成后我们会通过本邮箱通知你。</p>");
+    }
+    return {
+      subject: `宏伟宝库投稿已收到：${title}`,
+      text,
+      html: htmlParts.join(""),
+    };
+  }
   if (noticeType === "submission_approved") {
     return noticeContent(
       `宏伟宝库投稿已收录：${title}`,
@@ -1850,15 +2064,21 @@ function base64UrlDecode(value) {
 export const __test = {
   ValidationError,
   buildNewEntryNoticeContent,
+  buildNoticeContent,
   buildRejectionEmailPayload,
   buildRejectionHtml,
   buildRejectionText,
+  buildSubmissionEditUrl,
   buildTagCounts,
   cancelNotificationSubscription,
   classifyUserAgent,
+  createSubmission,
+  generateSubmissionEditToken,
+  hashSubmissionEditToken,
   issueVisitorCredential,
   json,
   loadPublicEntries,
+  loadSubmissionForAuthorEdit,
   markSubmissionReviewed,
   normalizeEntry,
   normalizeReviewCount,
@@ -1866,10 +2086,14 @@ export const __test = {
   normalizeSubscriberEmail,
   parseJsonArray,
   publicEntryOnly,
+  publicSubmissionPayload,
   rowToEntry,
   rowToSubmission,
   sendRejectionNotice,
+  sendSubmissionReceiptNotice,
   sendNewEntryNotifications,
   unmarkSubmissionReviewed,
+  updateSubmissionByAuthor,
   verifyVisitorCredential,
+  withdrawSubmissionByAuthor,
 };
