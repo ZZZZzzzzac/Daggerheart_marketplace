@@ -798,7 +798,10 @@ async function updateSubmissionByAuthor(env, submissionId, token, payload) {
     { ...payload, feedbackEmail: current.feedbackEmail },
     { existingIds, currentSubmission: current }
   );
-  await env.DB.prepare(
+  const review = await buildHistoryRecord(env, {
+    source: submission, action: "submission_updated", reviewNote: "作者自助修改",
+  });
+  const results = await env.DB.batch([env.DB.prepare(
     `UPDATE submissions
         SET title = ?, author = ?, content_tags = ?, flavor_tags = ?,
             summary = ?, cover_path = ?, target_url = ?, updated_at = ?
@@ -813,43 +816,35 @@ async function updateSubmissionByAuthor(env, submissionId, token, payload) {
     submission.targetUrl,
     submission.updatedAt,
     submission.id
-  ).run();
+  ), reviewInsertStatement(env, review, true)]);
+  if (!results[0].meta.changes) throw new ValidationError("submission not found", 404);
   if (current.coverPath && current.coverPath !== submission.coverPath) {
     try {
-      await deleteCoverObject(env, current.coverPath, "pending");
+      await deleteUnreferencedPendingCover(env, current.coverPath);
     } catch (error) {
       console.error("failed to delete replaced pending cover", error);
     }
   }
-  await insertHistoryRecord(
-    env,
-    await buildHistoryRecord(env, {
-      source: submission,
-      action: "submission_updated",
-      reviewNote: "作者自助修改",
-    })
-  );
   return submission;
 }
 
 async function withdrawSubmissionByAuthor(env, submissionId, token) {
   const current = await verifySubmissionEditAccess(env, submissionId, token);
-  if (current.coverPath) {
-    try {
-      await deleteCoverObject(env, current.coverPath, "pending");
-    } catch (error) {
-      console.error("failed to delete withdrawn pending cover", error);
-    }
-  }
   const review = await buildHistoryRecord(env, {
     source: current,
     action: "submission_withdrawn",
     reviewNote: "作者自助撤回",
   });
-  await env.DB.batch([
+  const results = await env.DB.batch([
     env.DB.prepare("DELETE FROM submissions WHERE id = ?").bind(submissionId),
-    reviewInsertStatement(env, review),
+    reviewInsertStatement(env, review, true),
   ]);
+  if (!results[0].meta.changes) throw new ValidationError("submission not found", 404);
+  try {
+    await deleteUnreferencedPendingCover(env, current.coverPath);
+  } catch (error) {
+    console.error("failed to delete withdrawn pending cover", error);
+  }
   return { withdrawnId: submissionId };
 }
 
@@ -1376,13 +1371,15 @@ async function insertHistoryRecord(env, review) {
   await reviewInsertStatement(env, review).run();
 }
 
-function reviewInsertStatement(env, review) {
+function reviewInsertStatement(env, review, onlyAfterChange = false) {
   return env.DB.prepare(
     `INSERT INTO submission_reviews
       (id, submission_id, action, entry_id, title, author, content_tags, flavor_tags,
        summary, cover_path, target_url, feedback_email, review_note, notification,
        submitted_at, reviewed_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+     ${onlyAfterChange
+       ? "SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE changes() > 0"
+       : "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"}`
   ).bind(
     review.id,
     review.submissionId,
@@ -1472,6 +1469,26 @@ async function migratePendingCover(env, coverPath) {
     await env.COVERS.delete(sourceKey);
   }
   return buildCoverUrl(COVER_URL_PREFIX, filename);
+}
+
+// Author-controlled cover paths may also be referenced by another submission.
+async function deleteUnreferencedPendingCover(env, coverPath) {
+  if (!coverPath || !coverPath.startsWith(PENDING_COVER_URL_PREFIX + "/")) return;
+  const filename = filenameFromPath(coverPath.slice((PENDING_COVER_URL_PREFIX + "/").length));
+  const references = await env.DB.prepare(
+    `SELECT cover_path FROM submissions WHERE cover_path != ''
+     UNION ALL SELECT cover_path FROM entries WHERE cover_path != ''`
+  ).all();
+  // Compare object names too: encoded or nested URL aliases resolve to the same R2 key.
+  for (const row of references.results) {
+    try {
+      if (filenameFromPath(row.cover_path) === filename) return;
+    } catch {
+      // Keep the object when an existing reference cannot be safely interpreted.
+      return;
+    }
+  }
+  await deleteCoverObject(env, coverPath, "pending");
 }
 
 async function deleteCoverObject(env, coverPath, target) {

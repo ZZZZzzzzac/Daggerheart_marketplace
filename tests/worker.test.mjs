@@ -1224,7 +1224,11 @@ function createSelfServiceEnv() {
   const reviews = [];
   const deletedCovers = [];
 
+  let lastChanges = 0;
   function runStatement(sql, args) {
+    if (/SELECT cover_path FROM submissions/i.test(sql)) {
+      return { all: async () => ({ results: Array.from(submissions.values()).map(row => ({ cover_path: row.cover_path })) }) };
+    }
     if (/SELECT id FROM submissions/i.test(sql)) {
       return { all: async () => ({ results: Array.from(submissions.keys()).map((id) => ({ id })) }) };
     }
@@ -1261,7 +1265,8 @@ function createSelfServiceEnv() {
       return {
         run: async () => {
           const row = submissions.get(args[8]);
-          if (!row) return { meta: { changes: 0 } };
+          if (!row) { lastChanges = 0; return { meta: { changes: 0 } }; }
+          lastChanges = 1;
           row.title = args[0];
           row.author = args[1];
           row.content_tags = args[2];
@@ -1278,6 +1283,7 @@ function createSelfServiceEnv() {
       return {
         run: async () => {
           const existed = submissions.delete(args[0]);
+          lastChanges = existed ? 1 : 0;
           return { meta: { changes: existed ? 1 : 0 } };
         },
       };
@@ -1285,6 +1291,7 @@ function createSelfServiceEnv() {
     if (/INSERT INTO submission_reviews/i.test(sql)) {
       return {
         run: async () => {
+          if (/WHERE changes\(\) > 0/.test(sql) && !lastChanges) return { meta: { changes: 0 } };
           reviews.push({
             id: args[0],
             submission_id: args[1],
@@ -1511,3 +1518,33 @@ test("submission self-service migration and frontend hooks are present", async (
   assert.match(indexHtml, /id="submitReceiptUrlInput"/);
   assert.match(adminHtml, /submission_withdrawn:\s*'投稿撤回'/);
 });
+
+
+test("author withdrawal preserves a cover referenced by another pending submission", async () => {
+  const { env, deletedCovers, submissions } = createSelfServiceEnv();
+  const payload = { title: "shared", targetUrl: "https://example.com", feedbackEmail: "author@example.com", coverPath: "/the-great-vault/covers/pending/shared.webp" };
+  const victim = await __test.createSubmission(env, payload);
+  const other = await __test.createSubmission(env, payload);
+  submissions.get(victim.submission.id).cover_path = "/the-great-vault/covers/pending/nested/%73hared.webp";
+  await __test.withdrawSubmissionByAuthor(env, other.submission.id, other.editToken);
+  assert.ok(submissions.has(victim.submission.id));
+  assert.deepEqual(deletedCovers, []);
+});
+
+for (const operation of ["update", "withdraw"]) {
+  test(`author ${operation} returns 404 without history or cover deletion after concurrent removal`, async () => {
+    const { env, submissions, reviews, deletedCovers } = createSelfServiceEnv();
+    const created = await __test.createSubmission(env, { title: "before", targetUrl: "https://example.com", feedbackEmail: "author@example.com", coverPath: "/the-great-vault/covers/pending/shared.webp" });
+    const originalBatch = env.DB.batch.bind(env.DB);
+    env.DB.batch = async statements => {
+      submissions.delete(created.submission.id);
+      return originalBatch(statements);
+    };
+    const historyCount = reviews.length;
+    await assert.rejects(() => operation === "update"
+      ? __test.updateSubmissionByAuthor(env, created.submission.id, created.editToken, { title: "after", targetUrl: "https://example.com" })
+      : __test.withdrawSubmissionByAuthor(env, created.submission.id, created.editToken), error => error.status === 404);
+    assert.equal(reviews.length, historyCount);
+    assert.deepEqual(deletedCovers, []);
+  });
+}
