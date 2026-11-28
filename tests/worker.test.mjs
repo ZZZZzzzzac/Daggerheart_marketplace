@@ -1218,3 +1218,333 @@ test("sendRejectionNotice reports Resend API errors without throwing", async () 
   assert.equal(notification.reason, "send_failed");
   assert.equal(notification.message, "domain is not verified");
 });
+
+function createSelfServiceEnv() {
+  const submissions = new Map();
+  const reviews = [];
+  const deletedCovers = [];
+
+  let lastChanges = 0;
+  function runStatement(sql, args) {
+    if (/SELECT cover_path FROM submissions/i.test(sql)) {
+      return { all: async () => ({ results: Array.from(submissions.values()).map(row => ({ cover_path: row.cover_path })) }) };
+    }
+    if (/SELECT id FROM submissions/i.test(sql)) {
+      return { all: async () => ({ results: Array.from(submissions.keys()).map((id) => ({ id })) }) };
+    }
+    if (/SELECT id FROM submission_reviews/i.test(sql)) {
+      return { all: async () => ({ results: reviews.map((item) => ({ id: item.id })) }) };
+    }
+    if (/INSERT INTO submissions/i.test(sql)) {
+      return {
+        run: async () => {
+          submissions.set(args[0], {
+            id: args[0],
+            title: args[1],
+            author: args[2],
+            content_tags: args[3],
+            flavor_tags: args[4],
+            recommend_value: args[5],
+            summary: args[6],
+            cover_path: args[7],
+            target_url: args[8],
+            feedback_email: args[9],
+            edit_token_hash: args[10],
+            review_count: 0,
+            created_at: args[11],
+            updated_at: args[12],
+          });
+          return { meta: { changes: 1 } };
+        },
+      };
+    }
+    if (/SELECT [\s\S]* FROM submissions WHERE id = \?/i.test(sql)) {
+      return { first: async () => submissions.get(args[0]) || null };
+    }
+    if (/UPDATE submissions/i.test(sql)) {
+      return {
+        run: async () => {
+          const row = submissions.get(args[8]);
+          if (!row) { lastChanges = 0; return { meta: { changes: 0 } }; }
+          lastChanges = 1;
+          row.title = args[0];
+          row.author = args[1];
+          row.content_tags = args[2];
+          row.flavor_tags = args[3];
+          row.summary = args[4];
+          row.cover_path = args[5];
+          row.target_url = args[6];
+          row.updated_at = args[7];
+          return { meta: { changes: 1 } };
+        },
+      };
+    }
+    if (/DELETE FROM submissions WHERE id = \?/i.test(sql)) {
+      return {
+        run: async () => {
+          const existed = submissions.delete(args[0]);
+          lastChanges = existed ? 1 : 0;
+          return { meta: { changes: existed ? 1 : 0 } };
+        },
+      };
+    }
+    if (/INSERT INTO submission_reviews/i.test(sql)) {
+      return {
+        run: async () => {
+          if (/WHERE changes\(\) > 0/.test(sql) && !lastChanges) return { meta: { changes: 0 } };
+          reviews.push({
+            id: args[0],
+            submission_id: args[1],
+            action: args[2],
+            entry_id: args[3],
+            title: args[4],
+            review_note: args[12],
+          });
+          return { meta: { changes: 1 } };
+        },
+      };
+    }
+    throw new Error(`Unexpected SQL in self-service test: ${sql}`);
+  }
+
+  return {
+    submissions,
+    reviews,
+    deletedCovers,
+    env: {
+      COVERS: {
+        async delete(key) {
+          deletedCovers.push(key);
+        },
+      },
+      DB: {
+        prepare(sql) {
+          return {
+            ...runStatement(sql, []),
+            bind(...args) {
+              return runStatement(sql, args);
+            },
+          };
+        },
+        async batch(statements) {
+          const results = [];
+          for (const statement of statements) {
+            results.push(await statement.run());
+          }
+          return results;
+        },
+      },
+    },
+  };
+}
+
+test("submission self-service creates hashed edit token, preserves review_count on edit, blocks email change, and supports withdrawal", async () => {
+  const { submissions, reviews, deletedCovers, env } = createSelfServiceEnv();
+
+  const createRes = await worker.fetch(
+    new Request("https://dhvault.top/api/public/submissions", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        title: "初版模组",
+        author: "作者甲",
+        contentTags: ["模组"],
+        flavorTags: ["西幻"],
+        summary: "初版简介",
+        coverPath: "/the-great-vault/covers/pending/old.webp",
+        targetUrl: "https://example.com/v1",
+        feedbackEmail: "Author@Example.com",
+      }),
+    }),
+    env,
+    { waitUntil() {} }
+  );
+  assert.equal(createRes.status, 201);
+  const created = await createRes.json();
+  assert.ok(created.editToken && created.editToken.length >= 32);
+  assert.equal(
+    created.editUrl,
+    `https://dhvault.top/?editSubmission=${encodeURIComponent(created.submission.id)}#token=${encodeURIComponent(created.editToken)}`
+  );
+  assert.equal(created.submission.feedbackEmail, "author@example.com");
+  assert.equal("reviewCount" in created.submission, false);
+  assert.equal("editTokenHash" in created.submission, false);
+
+  const storedRow = submissions.get(created.submission.id);
+  assert.ok(storedRow.edit_token_hash);
+  assert.notEqual(storedRow.edit_token_hash, created.editToken);
+  assert.equal(storedRow.edit_token_hash, await __test.hashSubmissionEditToken(created.editToken));
+
+  // 模拟管理员已审阅 2 次，验证作者修改后不归零。
+  storedRow.review_count = 2;
+
+  const missingTokenRes = await worker.fetch(
+    new Request(`https://dhvault.top/api/public/submissions/${created.submission.id}`),
+    env,
+    { waitUntil() {} }
+  );
+  assert.equal(missingTokenRes.status, 403);
+
+  const wrongTokenRes = await worker.fetch(
+    new Request(`https://dhvault.top/api/public/submissions/${created.submission.id}`, {
+      headers: { "x-submission-edit-token": "wrong-token" },
+    }),
+    env,
+    { waitUntil() {} }
+  );
+  assert.equal(wrongTokenRes.status, 403);
+
+  const getRes = await worker.fetch(
+    new Request(`https://dhvault.top/api/public/submissions/${created.submission.id}`, {
+      headers: { "x-submission-edit-token": created.editToken },
+    }),
+    env,
+    { waitUntil() {} }
+  );
+  assert.equal(getRes.status, 200);
+  const fetched = await getRes.json();
+  assert.equal(fetched.submission.title, "初版模组");
+
+  const emailChangeRes = await worker.fetch(
+    new Request(`https://dhvault.top/api/public/submissions/${created.submission.id}`, {
+      method: "PUT",
+      headers: {
+        "content-type": "application/json",
+        "x-submission-edit-token": created.editToken,
+      },
+      body: JSON.stringify({
+        title: "改邮箱尝试",
+        targetUrl: "https://example.com/v2",
+        feedbackEmail: "other@example.com",
+      }),
+    }),
+    env,
+    { waitUntil() {} }
+  );
+  assert.equal(emailChangeRes.status, 400);
+  assert.match((await emailChangeRes.json()).error, /feedbackEmail cannot be changed/);
+
+  const updateRes = await worker.fetch(
+    new Request(`https://dhvault.top/api/public/submissions/${created.submission.id}`, {
+      method: "PUT",
+      headers: {
+        "content-type": "application/json",
+        "x-submission-edit-token": created.editToken,
+      },
+      body: JSON.stringify({
+        title: "修订版模组",
+        author: "作者甲",
+        contentTags: ["模组", "战役框架"],
+        flavorTags: ["克苏鲁"],
+        summary: "修订后简介",
+        coverPath: "/the-great-vault/covers/pending/new.webp",
+        targetUrl: "https://example.com/v2",
+        feedbackEmail: "author@example.com",
+      }),
+    }),
+    env,
+    { waitUntil() {} }
+  );
+  assert.equal(updateRes.status, 200);
+  const updated = await updateRes.json();
+  assert.equal(updated.submission.title, "修订版模组");
+  assert.equal(storedRow.review_count, 2);
+  assert.equal(storedRow.feedback_email, "author@example.com");
+  assert.deepEqual(deletedCovers, ["covers/pending/old.webp"]);
+  assert.equal(reviews.at(-1).action, "submission_updated");
+  assert.equal(reviews.at(-1).review_note, "作者自助修改");
+
+  const withdrawRes = await worker.fetch(
+    new Request(`https://dhvault.top/api/public/submissions/${created.submission.id}`, {
+      method: "DELETE",
+      headers: { "x-submission-edit-token": created.editToken },
+    }),
+    env,
+    { waitUntil() {} }
+  );
+  assert.equal(withdrawRes.status, 200);
+  assert.deepEqual(await withdrawRes.json(), { withdrawnId: created.submission.id });
+  assert.equal(submissions.has(created.submission.id), false);
+  assert.deepEqual(deletedCovers, ["covers/pending/old.webp", "covers/pending/new.webp"]);
+  assert.equal(reviews.at(-1).action, "submission_withdrawn");
+  assert.equal(reviews.at(-1).review_note, "作者自助撤回");
+
+  const afterWithdrawRes = await worker.fetch(
+    new Request(`https://dhvault.top/api/public/submissions/${created.submission.id}`, {
+      headers: { "x-submission-edit-token": created.editToken },
+    }),
+    env,
+    { waitUntil() {} }
+  );
+  assert.equal(afterWithdrawRes.status, 404);
+});
+
+test("sendSubmissionReceiptNotice sends edit link email via Resend when configured", async () => {
+  const calls = [];
+  const editUrl = "https://dhvault.top/?editSubmission=sub_12345678#token=secret_tok";
+  const notification = await __test.sendSubmissionReceiptNotice(
+    {
+      RESEND_API_KEY: "test_key",
+      RESEND_FROM: "宏伟宝库 <review@mail.dhvault.top>",
+    },
+    {
+      title: "回执测试模组",
+      feedbackEmail: "creator@example.com",
+    },
+    editUrl,
+    async (url, init) => {
+      calls.push({ url, init });
+      return new Response(JSON.stringify({ id: "email_receipt_1" }), { status: 200 });
+    }
+  );
+
+  assert.deepEqual(notification, { status: "sent", provider: "resend", messageId: "email_receipt_1" });
+  assert.equal(calls.length, 1);
+  const body = JSON.parse(calls[0].init.body);
+  assert.equal(body.subject, "宏伟宝库投稿已收到：回执测试模组");
+  assert.ok(body.text.includes(editUrl));
+  assert.ok(body.html.includes(`href="${editUrl}"`));
+});
+
+test("submission self-service migration and frontend hooks are present", async () => {
+  const migrationSql = await readFile(new URL("../migrations/0007_submission_self_service.sql", import.meta.url), "utf8");
+  const indexHtml = await readFile(new URL("../frontend/index.html", import.meta.url), "utf8");
+  const adminHtml = await readFile(new URL("../frontend/admin/index.html", import.meta.url), "utf8");
+
+  assert.match(migrationSql, /ALTER TABLE submissions ADD COLUMN edit_token_hash TEXT NOT NULL DEFAULT ''/);
+  assert.match(migrationSql, /'submission_withdrawn'/);
+  assert.match(indexHtml, /id="mySubmissionsBtn"/);
+  assert.match(indexHtml, /id="submitModalWithdrawBtn"/);
+  assert.match(indexHtml, /id="submitReceiptUrlInput"/);
+  assert.match(adminHtml, /submission_withdrawn:\s*'投稿撤回'/);
+});
+
+
+test("author withdrawal preserves a cover referenced by another pending submission", async () => {
+  const { env, deletedCovers, submissions } = createSelfServiceEnv();
+  const payload = { title: "shared", targetUrl: "https://example.com", feedbackEmail: "author@example.com", coverPath: "/the-great-vault/covers/pending/shared.webp" };
+  const victim = await __test.createSubmission(env, payload);
+  const other = await __test.createSubmission(env, payload);
+  submissions.get(victim.submission.id).cover_path = "/the-great-vault/covers/pending/nested/%73hared.webp";
+  await __test.withdrawSubmissionByAuthor(env, other.submission.id, other.editToken);
+  assert.ok(submissions.has(victim.submission.id));
+  assert.deepEqual(deletedCovers, []);
+});
+
+for (const operation of ["update", "withdraw"]) {
+  test(`author ${operation} returns 404 without history or cover deletion after concurrent removal`, async () => {
+    const { env, submissions, reviews, deletedCovers } = createSelfServiceEnv();
+    const created = await __test.createSubmission(env, { title: "before", targetUrl: "https://example.com", feedbackEmail: "author@example.com", coverPath: "/the-great-vault/covers/pending/shared.webp" });
+    const originalBatch = env.DB.batch.bind(env.DB);
+    env.DB.batch = async statements => {
+      submissions.delete(created.submission.id);
+      return originalBatch(statements);
+    };
+    const historyCount = reviews.length;
+    await assert.rejects(() => operation === "update"
+      ? __test.updateSubmissionByAuthor(env, created.submission.id, created.editToken, { title: "after", targetUrl: "https://example.com" })
+      : __test.withdrawSubmissionByAuthor(env, created.submission.id, created.editToken), error => error.status === 404);
+    assert.equal(reviews.length, historyCount);
+    assert.deepEqual(deletedCovers, []);
+  });
+}

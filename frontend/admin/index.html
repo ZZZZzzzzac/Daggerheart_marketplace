@@ -789,6 +789,7 @@
           <option value="all">全部记录</option>
           <option value="submission_created">投稿新建</option>
           <option value="submission_updated">投稿编辑</option>
+          <option value="submission_withdrawn">投稿撤回</option>
           <option value="approved">通过</option>
           <option value="rejected">投稿驳回</option>
           <option value="entry_created">资源新建</option>
@@ -1054,6 +1055,7 @@
     const REVIEW_LABELS = {
       submission_created: '投稿新建',
       submission_updated: '投稿编辑',
+      submission_withdrawn: '投稿撤回',
       approved: '已通过',
       rejected: '投稿驳回',
       entry_created: '资源新建',
@@ -1229,7 +1231,7 @@
       visibleReviews.sort(function (a, b) { return (b.reviewedAt || '').localeCompare(a.reviewedAt || ''); });
       reviewListEl.innerHTML = visibleReviews.map(function (r) {
         var approved = r.action === 'approved';
-        var rejected = r.action === 'rejected' || r.action === 'entry_rejected' || r.action === 'entry_deleted';
+        var rejected = r.action === 'rejected' || r.action === 'entry_rejected' || r.action === 'entry_deleted' || r.action === 'submission_withdrawn';
         var statusClass = approved ? 'review-status--approved' : rejected ? 'review-status--rejected' : 'review-status--neutral';
         var statusText = REVIEW_LABELS[r.action] || r.action || '记录';
         var note = r.reviewNote || (approved ? '发布为条目：' + (r.entryId || '未知') : r.summary || '未填写说明');

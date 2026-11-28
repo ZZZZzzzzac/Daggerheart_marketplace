@@ -423,8 +423,8 @@
       + '</div>'
       + (config.showFeedbackEmail
         ? '<div class="form-group full">'
-          + '<span class="form-label"><span class="required">*</span> 反馈邮箱 <span class="form-hint">— 仅审核通知时使用</span></span>'
-          + '<input class="input" data-field="feedbackEmail" type="email" value="' + escAttr(values.feedbackEmail) + '" placeholder="xxx@qq.com">'
+          + '<span class="form-label"><span class="required">*</span> 反馈邮箱 <span class="form-hint">— ' + (config.feedbackEmailReadOnly ? '审核前不可修改' : '仅审核通知时使用') + '</span></span>'
+          + '<input class="input" data-field="feedbackEmail" type="email" value="' + escAttr(values.feedbackEmail) + '" placeholder="xxx@qq.com"' + (config.feedbackEmailReadOnly ? ' readonly disabled' : '') + '>'
           + '</div>'
         : '')
       + '<div class="form-group full">'
@@ -481,7 +481,8 @@
       escAttr: escAttr,
       values: values,
       showRecommendValue: options.showRecommendValue !== false,
-      showFeedbackEmail: options.showFeedbackEmail === true
+      showFeedbackEmail: options.showFeedbackEmail === true,
+      feedbackEmailReadOnly: options.feedbackEmailReadOnly === true
     });
 
     var titleInput = options.bodyEl.querySelector('[data-field="title"]');

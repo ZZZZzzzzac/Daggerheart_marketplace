@@ -361,7 +361,10 @@ IP 哈希规则也已经固化：
 
 投稿接口：
 
-- `POST /api/public/submissions`：写入 `submissions.json`
+- `POST /api/public/submissions`：写入 `submissions`（同时生成高熵 `editToken`，仅将 `SHA-256` 哈希存入 `edit_token_hash`，通过 Resend 发送附带专属修改链接的投稿回执邮件，并在响应中返回 `editToken`、`editUrl` 与 `receiptNotification`）
+- `GET /api/public/submissions/<submission_id>`：凭 `X-Submission-Edit-Token` 请求头读取待审核投稿（审核完成后返回 `404`）
+- `PUT /api/public/submissions/<submission_id>`：凭 `X-Submission-Edit-Token` 自助修改待审核投稿；不允许修改 `feedbackEmail`，保留 `review_count` 不归零，更换 pending 封面时清理旧图并记录 `submission_updated` 历史
+- `DELETE /api/public/submissions/<submission_id>`：凭 `X-Submission-Edit-Token` 撤回待审核投稿，清理 pending 封面并记录 `submission_withdrawn` 历史
 - `POST /api/public/covers`：写入 `covers/pending/`
 - `POST /api/public/subscriptions`：将邮箱规范化后写入 D1 订阅表；重复邮箱返回 `alreadySubscribed: true`
 - `DELETE /api/public/subscriptions`：按规范化邮箱取消订阅，重复取消保持幂等
@@ -407,7 +410,7 @@ IP 哈希规则也已经固化：
 
 历史记录当前覆盖：
 
-- 投稿新建、投稿编辑、通过、投稿驳回
+- 投稿新建、投稿编辑、投稿撤回、通过、投稿驳回
 - 资源新建、资源编辑、资源驳回、资源删除、批量导入
 - 后台历史页可按类型筛选，默认展示全部记录
 
@@ -704,3 +707,5 @@ ID 规则：
 - 输入时按文字匹配已有标签，前缀匹配优先，其次按使用次数；一次显示最多 8 个候选并标注资源数，已选标签不再出现。
 - 支持鼠标选择、方向键选择后 Enter 添加、Escape 关闭建议；保留直接输入自定义标签后 Enter 添加，兼容中文输入法组合输入。
 - 未实施风味标签分组、同义词归并或额外审核规则。管理表单仍使用原有自由输入交互。
+
+投稿自助修改与撤回使用 D1 batch 将数据变更与条件历史写入放入同一事务；并发审核移除后返回 404，不记录虚假修改/撤回历史。作者封面清理在数据变更成功后执行，仍被待审核投稿或公开条目引用的 pending 封面不删除。

@@ -1480,6 +1480,111 @@
     #submitModalOverlay .submit-modal-header-actions {
       display: flex; align-items: center; gap: 10px;
     }
+    #submitModalOverlay [hidden],
+    #mySubmissionsModal [hidden] {
+      display: none !important;
+    }
+    #submitModalOverlay .btn--danger {
+      margin-right: auto;
+      background: rgba(132, 52, 52, 0.12);
+      color: var(--crimson-light);
+      border-color: rgba(168, 68, 68, 0.35);
+    }
+    #submitModalOverlay .btn--danger:hover {
+      background: rgba(132, 52, 52, 0.24);
+      border-color: var(--crimson-light);
+    }
+    #submitModalOverlay .input[disabled] {
+      opacity: 0.72;
+      cursor: not-allowed;
+    }
+    .submit-receipt {
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      padding: 6px 0;
+    }
+    .submit-receipt-title {
+      margin: 0;
+      font-family: var(--font-heading);
+      font-size: 16px;
+      color: var(--gold-light);
+    }
+    .submit-receipt-desc {
+      margin: 0;
+      font-size: 13px;
+      line-height: 1.7;
+      color: var(--text-secondary);
+    }
+    .submit-receipt-link-row {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+    }
+    .submit-receipt-link-row .input {
+      flex: 1;
+      min-width: 0;
+      font-family: var(--font-mono);
+      font-size: 12px;
+    }
+    .submit-receipt-hint {
+      margin: 0;
+      font-size: 12px;
+      line-height: 1.6;
+      color: var(--text-muted);
+    }
+
+    /* ── My Pending Submissions Modal ── */
+    #mySubmissionsModal .modal { width: 520px; }
+    #mySubmissionsModal .modal-body {
+      display: block;
+      padding: 18px 22px 22px;
+      max-height: 60vh;
+      overflow-y: auto;
+    }
+    .my-submissions-hint {
+      margin: 0 0 14px;
+      font-size: 13px;
+      line-height: 1.6;
+      color: var(--text-secondary);
+    }
+    .my-submissions-list {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .my-submission-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 12px 14px;
+      border: 1px solid var(--border-subtle);
+      border-radius: var(--radius-md);
+      background: var(--bg-elevated);
+    }
+    .my-submission-meta {
+      min-width: 0;
+      flex: 1;
+    }
+    .my-submission-title {
+      font-size: 14px;
+      color: var(--text-primary);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .my-submission-time {
+      margin-top: 4px;
+      font-size: 12px;
+      color: var(--text-muted);
+    }
+    .my-submissions-empty {
+      padding: 20px 0;
+      text-align: center;
+      font-size: 13px;
+      color: var(--text-muted);
+    }
 
     /* ── Subscribe Modal ── */
     #subscribeModal .modal { width: 460px; }
@@ -1607,6 +1712,7 @@
         </button>
         <button class="toolbar-action btn--submit" id="submitEntryBtn">提交资源</button>
         <button class="toolbar-action btn--subscribe" id="subscribeBtn">订阅通知</button>
+        <button class="toolbar-action btn--subscribe" id="mySubmissionsBtn" type="button" hidden>我的投稿</button>
       </div>
       <div class="active-filters" id="activeFilters"></div>
 
@@ -1675,16 +1781,49 @@
   <div class="modal-overlay" id="submitModalOverlay">
     <div class="modal-panel">
       <div class="modal-header">
-        <span class="modal-title">提交资源</span>
+        <span class="modal-title" id="submitModalTitle">提交资源</span>
         <div class="submit-modal-header-actions">
           <button class="btn btn--ghost btn--sm" id="submitNoticeReopenBtn" type="button">投稿说明</button>
           <button class="modal-close" id="submitModalClose" type="button">&times;</button>
         </div>
       </div>
       <div class="modal-body" id="submitModalBody"></div>
-      <div class="modal-footer">
+      <div class="modal-body" id="submitReceiptBody" hidden>
+        <div class="submit-receipt">
+          <h3 class="submit-receipt-title">投稿已收到，正在等待审核</h3>
+          <p class="submit-receipt-desc" id="submitReceiptStatus"></p>
+          <div class="submit-receipt-link-row">
+            <input class="input" id="submitReceiptUrlInput" type="text" readonly aria-label="专属修改链接">
+            <button class="btn btn--gold btn--sm" id="submitReceiptCopyBtn" type="button">复制链接</button>
+          </div>
+          <p class="submit-receipt-hint">在审核完成前，你可以随时通过此链接修改投稿内容或撤回投稿；请勿转发给他人，审核完成后链接会自动失效。</p>
+        </div>
+      </div>
+      <div class="modal-footer" id="submitFormFooter">
+        <button class="btn btn--danger" id="submitModalWithdrawBtn" type="button" hidden>撤回投稿</button>
         <button class="btn btn--ghost" id="submitModalCancelBtn" type="button">取消</button>
         <button class="btn btn--gold" id="submitModalSaveBtn" type="button">提交</button>
+      </div>
+      <div class="modal-footer" id="submitReceiptFooter" hidden>
+        <button class="btn btn--ghost" id="submitReceiptEditNowBtn" type="button">立即修改</button>
+        <button class="btn btn--gold" id="submitReceiptDoneBtn" type="button">完成</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 我的待审核投稿 Modal -->
+  <div class="modal-overlay" id="mySubmissionsModal" role="dialog" aria-modal="true" aria-labelledby="mySubmissionsTitle">
+    <div class="modal">
+      <div class="modal-header">
+        <span class="modal-title" id="mySubmissionsTitle">我的待审核投稿</span>
+        <button class="modal-close" id="mySubmissionsClose" type="button" aria-label="关闭">&times;</button>
+      </div>
+      <div class="modal-body">
+        <p class="my-submissions-hint">以下为本浏览器保存的待审核投稿记录，审核完成前可随时修改或撤回；换设备时可通过投稿回执邮件中的专属链接打开。</p>
+        <div class="my-submissions-list" id="mySubmissionsList"></div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn--ghost" id="mySubmissionsFooterClose" type="button">关闭</button>
       </div>
     </div>
   </div>
@@ -2320,13 +2459,32 @@
     }
 
     // ── DOM ──
+    const PENDING_SUBMISSIONS_STORAGE_KEY = 'dhm-pending-submissions:v1';
+    const SUBMISSION_EDIT_TOKEN_HEADER = 'X-Submission-Edit-Token';
     const submitBtn = document.getElementById('submitEntryBtn');
+    const mySubmissionsBtn = document.getElementById('mySubmissionsBtn');
     const submitOverlay = document.getElementById('submitModalOverlay');
+    const submitModalTitle = document.getElementById('submitModalTitle');
     const submitClose = document.getElementById('submitModalClose');
     const submitCancel = document.getElementById('submitModalCancelBtn');
     const submitSave = document.getElementById('submitModalSaveBtn');
+    const submitWithdraw = document.getElementById('submitModalWithdrawBtn');
     const submitBody = document.getElementById('submitModalBody');
+    const submitReceiptBody = document.getElementById('submitReceiptBody');
+    const submitFormFooter = document.getElementById('submitFormFooter');
+    const submitReceiptFooter = document.getElementById('submitReceiptFooter');
+    const submitReceiptStatus = document.getElementById('submitReceiptStatus');
+    const submitReceiptUrlInput = document.getElementById('submitReceiptUrlInput');
+    const submitReceiptCopyBtn = document.getElementById('submitReceiptCopyBtn');
+    const submitReceiptEditNowBtn = document.getElementById('submitReceiptEditNowBtn');
+    const submitReceiptDoneBtn = document.getElementById('submitReceiptDoneBtn');
+    const mySubmissionsModal = document.getElementById('mySubmissionsModal');
+    const mySubmissionsClose = document.getElementById('mySubmissionsClose');
+    const mySubmissionsFooterClose = document.getElementById('mySubmissionsFooterClose');
+    const mySubmissionsList = document.getElementById('mySubmissionsList');
     let submitForm = null;
+    let activeEditSubmission = null;
+    let lastCreatedReceipt = null;
 
     const submissionNoticeDialog = document.getElementById('submissionNoticeDialog');
     const submissionNoticeClose = document.getElementById('submissionNoticeClose');
@@ -2349,21 +2507,114 @@
     const subscribeExistingClose = document.getElementById('subscribeExistingClose');
     let existingSubscriptionEmail = '';
 
-    function mountSubmitForm() {
+    function readLocalPendingSubmissions() {
+      try {
+        var raw = localStorage.getItem(PENDING_SUBMISSIONS_STORAGE_KEY);
+        if (!raw) return [];
+        var parsed = JSON.parse(raw);
+        if (!Array.isArray(parsed)) return [];
+        return parsed.filter(function (item) {
+          return item && typeof item.id === 'string' && typeof item.token === 'string' && item.id && item.token;
+        });
+      } catch {
+        return [];
+      }
+    }
+
+    function writeLocalPendingSubmissions(items) {
+      try {
+        localStorage.setItem(PENDING_SUBMISSIONS_STORAGE_KEY, JSON.stringify(items.slice(0, 20)));
+      } catch {
+        // 浏览器禁用存储时静默降级，用户仍可使用邮件中的专属链接
+      }
+    }
+
+    function saveLocalPendingSubmission(entry) {
+      if (!entry || !entry.id || !entry.token) return;
+      var items = readLocalPendingSubmissions().filter(function (item) { return item.id !== entry.id; });
+      items.unshift({
+        id: entry.id,
+        token: entry.token,
+        title: entry.title || '未命名投稿',
+        updatedAt: entry.updatedAt || new Date().toISOString()
+      });
+      writeLocalPendingSubmissions(items);
+      renderMySubmissionsTrigger();
+    }
+
+    function removeLocalPendingSubmission(submissionId) {
+      if (!submissionId) return;
+      var items = readLocalPendingSubmissions().filter(function (item) { return item.id !== submissionId; });
+      writeLocalPendingSubmissions(items);
+      renderMySubmissionsTrigger();
+    }
+
+    function renderMySubmissionsTrigger() {
+      var items = readLocalPendingSubmissions();
+      mySubmissionsBtn.hidden = items.length === 0;
+      if (items.length > 0) {
+        mySubmissionsBtn.textContent = '我的投稿 (' + items.length + ')';
+      }
+    }
+
+    function formatLocalTime(isoString) {
+      if (!isoString) return '';
+      var date = new Date(isoString);
+      if (Number.isNaN(date.getTime())) return '';
+      var pad = function (n) { return String(n).padStart(2, '0'); };
+      return date.getFullYear() + '-' + pad(date.getMonth() + 1) + '-' + pad(date.getDate())
+        + ' ' + pad(date.getHours()) + ':' + pad(date.getMinutes());
+    }
+
+    function renderMySubmissionsList() {
+      var items = readLocalPendingSubmissions();
+      if (!items.length) {
+        mySubmissionsList.innerHTML = '<div class="my-submissions-empty">当前没有本地保存的待审核投稿。</div>';
+        return;
+      }
+      mySubmissionsList.innerHTML = items.map(function (item) {
+        var timeText = formatLocalTime(item.updatedAt);
+        return '<div class="my-submission-item">'
+          + '<div class="my-submission-meta">'
+          + '<div class="my-submission-title">' + escHtml(item.title || '未命名投稿') + '</div>'
+          + (timeText ? '<div class="my-submission-time">更新于 ' + escHtml(timeText) + '</div>' : '')
+          + '</div>'
+          + '<button class="btn btn--gold btn--sm" type="button" data-open-pending-id="' + escAttr(item.id) + '">修改 / 撤回</button>'
+          + '</div>';
+      }).join('');
+    }
+
+    function openMySubmissionsModal() {
+      renderMySubmissionsList();
+      mySubmissionsModal.classList.add('visible');
+      document.body.style.overflow = 'hidden';
+    }
+
+    function closeMySubmissionsModal() {
+      mySubmissionsModal.classList.remove('visible');
+      if (!submitOverlay.classList.contains('visible')) {
+        document.body.style.overflow = '';
+      }
+    }
+
+    function mountSubmitForm(initialValues, options) {
+      var opts = options || {};
+      var values = initialValues || {};
       submitForm = window.ResourceForm.create({
         bodyEl: submitBody,
         showRecommendValue: false,
         showFeedbackEmail: true,
+        feedbackEmailReadOnly: opts.feedbackEmailReadOnly === true,
         getFlavorSuggestions: function () { return state.tags.flavorTags || []; },
         initialValues: {
-          title: '',
-          author: '',
-          feedbackEmail: '',
-          contentTags: [],
-          flavorTags: [],
-          summary: '',
-          targetUrl: '',
-          coverPath: ''
+          title: values.title || '',
+          author: values.author || '',
+          feedbackEmail: values.feedbackEmail || '',
+          contentTags: Array.isArray(values.contentTags) ? values.contentTags : [],
+          flavorTags: Array.isArray(values.flavorTags) ? values.flavorTags : [],
+          summary: values.summary || '',
+          targetUrl: values.targetUrl || '',
+          coverPath: values.coverPath || ''
         },
         uploadCover: async function (formData) {
           var res = await fetch(API_BASE + '/api/public/covers', {
@@ -2379,10 +2630,45 @@
       });
     }
 
+    function showSubmitFormView(mode) {
+      var isEdit = mode === 'edit';
+      submitModalTitle.textContent = isEdit ? '修改待审核投稿' : '提交资源';
+      submitBody.hidden = false;
+      submitFormFooter.hidden = false;
+      submitReceiptBody.hidden = true;
+      submitReceiptFooter.hidden = true;
+      submitWithdraw.hidden = !isEdit;
+      submitSave.textContent = isEdit ? '保存修改' : '提交';
+    }
+
+    function showSubmitReceiptView(payload) {
+      lastCreatedReceipt = payload;
+      submitModalTitle.textContent = '投稿提交成功';
+      submitBody.hidden = true;
+      submitFormFooter.hidden = true;
+      submitReceiptBody.hidden = false;
+      submitReceiptFooter.hidden = false;
+      var emailSent = payload.receiptNotification && payload.receiptNotification.status === 'sent';
+      submitReceiptStatus.textContent = emailSent
+        ? '专属修改链接已同步发送至你的反馈邮箱（' + payload.submission.feedbackEmail + '），你也可以直接复制下方链接备用：'
+        : '请复制下方专属修改链接并妥善保存（本浏览器也已自动记住该投稿，可在首页顶部“我的投稿”中随时进入）：';
+      submitReceiptUrlInput.value = payload.editUrl || '';
+      requestAnimationFrame(function () { submitReceiptCopyBtn.focus(); });
+    }
+
     mountSubmitForm();
 
     // ── Modal 开/关 ──
-    function openSubmitModal() {
+    function openSubmitModal(options) {
+      var opts = options || {};
+      if (opts.editSubmission && opts.editToken) {
+        activeEditSubmission = { id: opts.editSubmission.id, token: opts.editToken };
+        mountSubmitForm(opts.editSubmission, { feedbackEmailReadOnly: true });
+        showSubmitFormView('edit');
+      } else {
+        activeEditSubmission = null;
+        showSubmitFormView('create');
+      }
       submitOverlay.classList.add('visible');
       document.body.style.overflow = 'hidden';
     }
@@ -2390,7 +2676,70 @@
     function closeSubmitModal() {
       submitOverlay.classList.remove('visible');
       document.body.style.overflow = '';
+      activeEditSubmission = null;
+      lastCreatedReceipt = null;
+      showSubmitFormView('create');
       mountSubmitForm();
+    }
+
+    async function openSubmissionEditorByToken(submissionId, editToken) {
+      if (!submissionId || !editToken) return;
+      try {
+        var headers = { 'Accept': 'application/json' };
+        headers[SUBMISSION_EDIT_TOKEN_HEADER] = editToken;
+        var res = await fetch(API_BASE + '/api/public/submissions/' + encodeURIComponent(submissionId), {
+          method: 'GET',
+          headers: headers
+        });
+        var data = await res.json().catch(function () { return {}; });
+        if (res.status === 404) {
+          removeLocalPendingSubmission(submissionId);
+          renderMySubmissionsList();
+          showToast('该投稿已完成审核或已撤回，无法继续修改', 'error');
+          return;
+        }
+        if (res.status === 403) {
+          showToast('修改链接无效或已失效', 'error');
+          return;
+        }
+        if (!res.ok || !data.submission) {
+          throw new Error(data.error || '加载待审核投稿失败');
+        }
+        saveLocalPendingSubmission({
+          id: data.submission.id,
+          token: editToken,
+          title: data.submission.title,
+          updatedAt: data.submission.updatedAt
+        });
+        closeMySubmissionsModal();
+        openSubmitModal({ editSubmission: data.submission, editToken: editToken });
+        focusSubmitFormFirstField();
+      } catch (err) {
+        showToast(err.message || '加载待审核投稿失败', 'error');
+      }
+    }
+
+    function consumeEditLinkFromLocation() {
+      try {
+        var url = new URL(window.location.href);
+        var submissionId = url.searchParams.get('editSubmission');
+        if (!submissionId) return null;
+        var hashParams = new URLSearchParams(url.hash.replace(/^#/, ''));
+        var token = hashParams.get('token') || url.searchParams.get('token') || '';
+        url.searchParams.delete('editSubmission');
+        url.searchParams.delete('token');
+        url.hash = '';
+        if (window.history && typeof window.history.replaceState === 'function') {
+          window.history.replaceState(null, '', url.pathname + url.search);
+        }
+        if (!token) {
+          showToast('修改链接缺少凭证，请从投稿回执邮件重新打开', 'error');
+          return null;
+        }
+        return { submissionId: submissionId, editToken: token };
+      } catch {
+        return null;
+      }
     }
 
     // ── 投稿说明（原生 dialog，独立于 .modal-overlay）──
@@ -2437,7 +2786,9 @@
     function continueFromSubmissionNotice() {
       submissionNoticeSuppressFocusRestore = true; // 交由表单接管焦点
       closeSubmissionNotice();
-      openSubmitModal();
+      if (!submitOverlay.classList.contains('visible')) {
+        openSubmitModal();
+      }
       focusSubmitFormFirstField();
     }
 
@@ -2450,8 +2801,44 @@
     submitBtn.addEventListener('click', function () {
       openSubmissionNotice(false);
     });
+    mySubmissionsBtn.addEventListener('click', openMySubmissionsModal);
+    mySubmissionsClose.addEventListener('click', closeMySubmissionsModal);
+    mySubmissionsFooterClose.addEventListener('click', closeMySubmissionsModal);
+    mySubmissionsModal.addEventListener('click', function (event) {
+      if (event.target === mySubmissionsModal) closeMySubmissionsModal();
+    });
+    mySubmissionsList.addEventListener('click', function (event) {
+      var btn = event.target.closest('[data-open-pending-id]');
+      if (!btn) return;
+      var targetId = btn.getAttribute('data-open-pending-id');
+      var matched = readLocalPendingSubmissions().find(function (item) { return item.id === targetId; });
+      if (matched) {
+        openSubmissionEditorByToken(matched.id, matched.token);
+      }
+    });
     submitClose.addEventListener('click', closeSubmitModal);
     submitCancel.addEventListener('click', closeSubmitModal);
+    submitReceiptDoneBtn.addEventListener('click', closeSubmitModal);
+    submitReceiptCopyBtn.addEventListener('click', async function () {
+      var link = submitReceiptUrlInput.value;
+      if (!link) return;
+      try {
+        if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+          await navigator.clipboard.writeText(link);
+        } else {
+          submitReceiptUrlInput.select();
+          document.execCommand('copy');
+        }
+        showToast('已复制专属修改链接', 'success');
+      } catch {
+        submitReceiptUrlInput.select();
+        showToast('请手动复制输入框中的链接', 'error');
+      }
+    });
+    submitReceiptEditNowBtn.addEventListener('click', function () {
+      if (!lastCreatedReceipt || !lastCreatedReceipt.submission || !lastCreatedReceipt.editToken) return;
+      openSubmissionEditorByToken(lastCreatedReceipt.submission.id, lastCreatedReceipt.editToken);
+    });
 
     function openSubscribeModal() {
       showSubscribeForm();
@@ -2555,6 +2942,8 @@
       if (submissionNoticeDialog.open) return;
       if (subscribeModal.classList.contains('visible')) {
         closeSubscribeModal();
+      } else if (mySubmissionsModal.classList.contains('visible')) {
+        closeMySubmissionsModal();
       } else if (submitOverlay.classList.contains('visible')) {
         closeSubmitModal();
       } else if (dom.tagModal.classList.contains('visible')) {
@@ -2562,35 +2951,107 @@
       }
     });
 
-    // ── 提交流程 ──
+    // ── 提交流程（新建 / 修改 / 撤回）──
     submitSave.addEventListener('click', async function () {
       var body = submitForm.collect();
 
       if (!body.title) { showToast('标题不能为空', 'error'); return; }
       if (!body.targetUrl) { showToast('跳转链接不能为空', 'error'); return; }
-      if (!body.feedbackEmail) { showToast('反馈邮箱不能为空', 'error'); return; }
+      if (!activeEditSubmission && !body.feedbackEmail) { showToast('反馈邮箱不能为空', 'error'); return; }
 
       submitSave.disabled = true;
+      submitWithdraw.disabled = true;
       try {
-        var res = await fetch(API_BASE + '/api/public/submissions', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
-          body: JSON.stringify(body),
-        });
-        var data = await res.json();
-        if (!res.ok) throw new Error(data.error || '提交失败');
-        closeSubmitModal();
-        showToast('提交成功，等待审核', 'success');
+        if (activeEditSubmission) {
+          var editHeaders = { 'Content-Type': 'application/json', 'Accept': 'application/json' };
+          editHeaders[SUBMISSION_EDIT_TOKEN_HEADER] = activeEditSubmission.token;
+          var editRes = await fetch(API_BASE + '/api/public/submissions/' + encodeURIComponent(activeEditSubmission.id), {
+            method: 'PUT',
+            headers: editHeaders,
+            body: JSON.stringify(body),
+          });
+          var editData = await editRes.json().catch(function () { return {}; });
+          if (editRes.status === 404) {
+            removeLocalPendingSubmission(activeEditSubmission.id);
+            closeSubmitModal();
+            showToast('该投稿已完成审核或已撤回，无法继续修改', 'error');
+            return;
+          }
+          if (!editRes.ok) throw new Error(editData.error || '保存修改失败');
+          saveLocalPendingSubmission({
+            id: activeEditSubmission.id,
+            token: activeEditSubmission.token,
+            title: editData.submission ? editData.submission.title : body.title,
+            updatedAt: editData.submission ? editData.submission.updatedAt : new Date().toISOString()
+          });
+          closeSubmitModal();
+          showToast('修改已保存', 'success');
+        } else {
+          var res = await fetch(API_BASE + '/api/public/submissions', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+            body: JSON.stringify(body),
+          });
+          var data = await res.json().catch(function () { return {}; });
+          if (!res.ok) throw new Error(data.error || '提交失败');
+          if (data.submission && data.editToken) {
+            saveLocalPendingSubmission({
+              id: data.submission.id,
+              token: data.editToken,
+              title: data.submission.title,
+              updatedAt: data.submission.updatedAt
+            });
+            showSubmitReceiptView(data);
+            showToast('提交成功，等待审核', 'success');
+          } else {
+            closeSubmitModal();
+            showToast('提交成功，等待审核', 'success');
+          }
+        }
       } catch (err) {
         showToast(err.message, 'error');
       } finally {
         submitSave.disabled = false;
+        submitWithdraw.disabled = false;
+      }
+    });
+
+    submitWithdraw.addEventListener('click', async function () {
+      if (!activeEditSubmission) return;
+      if (!window.confirm('确定撤回这条待审核投稿吗？撤回后将从审核队列移除且无法恢复。')) return;
+      submitSave.disabled = true;
+      submitWithdraw.disabled = true;
+      try {
+        var headers = { 'Accept': 'application/json' };
+        headers[SUBMISSION_EDIT_TOKEN_HEADER] = activeEditSubmission.token;
+        var res = await fetch(API_BASE + '/api/public/submissions/' + encodeURIComponent(activeEditSubmission.id), {
+          method: 'DELETE',
+          headers: headers
+        });
+        var data = await res.json().catch(function () { return {}; });
+        if (res.status === 404) {
+          removeLocalPendingSubmission(activeEditSubmission.id);
+          closeSubmitModal();
+          showToast('该投稿已完成审核或已撤回', 'error');
+          return;
+        }
+        if (!res.ok) throw new Error(data.error || '撤回失败');
+        removeLocalPendingSubmission(activeEditSubmission.id);
+        closeSubmitModal();
+        showToast('投稿已撤回', 'success');
+      } catch (err) {
+        showToast(err.message, 'error');
+      } finally {
+        submitSave.disabled = false;
+        submitWithdraw.disabled = false;
       }
     });
 
     /* ══════════════════════════════════════════ */
 
     async function init() {
+      renderMySubmissionsTrigger();
+      var pendingEditLink = consumeEditLinkFromLocation();
       updateDisplayMode();
       await loadData();
       updateDisplayMode();
@@ -2603,6 +3064,9 @@
           });
         }
       });
+      if (pendingEditLink) {
+        openSubmissionEditorByToken(pendingEditLink.submissionId, pendingEditLink.editToken);
+      }
     }
 
     init();
